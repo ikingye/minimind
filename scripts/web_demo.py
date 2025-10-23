@@ -6,37 +6,44 @@ import torch
 import numpy as np
 import streamlit as st
 
-st.set_page_config(page_title="MiniMind", initial_sidebar_state="collapsed")
+# 设置Streamlit页面配置
+st.set_page_config(
+    page_title="MiniMind",  # 页面标题
+    initial_sidebar_state="collapsed"  # 初始侧边栏状态(折叠)
+)
 
+# 自定义CSS样式
 st.markdown("""
     <style>
-        /* 添加操作按钮样式 */
+        /* 操作按钮样式 */
         .stButton button {
-            border-radius: 50% !important;  /* 改为圆形 */
+            border-radius: 50% !important;  /* 圆形按钮 */
             width: 32px !important;         /* 固定宽度 */
             height: 32px !important;        /* 固定高度 */
-            padding: 0 !important;          /* 移除内边距 */
+            padding: 0 !important;          /* 无内边距 */
             background-color: transparent !important;
             border: 1px solid #ddd !important;
             display: flex !important;
             align-items: center !important;
             justify-content: center !important;
             font-size: 14px !important;
-            color: #666 !important;         /* 更柔和的颜色 */
-            margin: 5px 10px 5px 0 !important;  /* 调整按钮间距 */
+            color: #666 !important;         /* 按钮颜色 */
+            margin: 5px 10px 5px 0 !important;  /* 按钮间距 */
         }
+        /* 按钮悬停效果 */
         .stButton button:hover {
             border-color: #999 !important;
             color: #333 !important;
             background-color: #f5f5f5 !important;
         }
+        /* 调整主内容区域间距 */
         .stMainBlockContainer > div:first-child {
             margin-top: -50px !important;
         }
         .stApp > div:last-child {
             margin-bottom: -35px !important;
         }
-        
+
         /* 重置按钮基础样式 */
         .stButton > button {
             all: unset !important;  /* 重置所有默认样式 */
@@ -58,80 +65,132 @@ st.markdown("""
             color: #888 !important;
             cursor: pointer !important;
             transition: all 0.2s ease !important;
-            margin: 0 2px !important;  /* 调整这里的 margin 值 */
+            margin: 0 2px !important;  /* 按钮间距 */
         }
-
     </style>
 """, unsafe_allow_html=True)
 
+# 系统提示词(初始为空)
 system_prompt = []
+# 自动检测设备(CUDA或CPU)
 device = "cuda" if torch.cuda.is_available() else "cpu"
 
 
 def process_assistant_content(content):
+    """处理助手回复内容，格式化推理过程
+
+    Args:
+        content: 原始回复内容
+
+    Returns:
+        格式化后的HTML内容
+
+    功能:
+        1. 对于R1模型，将<think>标签内容转换为可展开的详情块
+        2. 其他模型直接返回原内容
+    """
+    # 检查是否为非R1模型(API或本地)
     if model_source == "API" and 'R1' not in api_model_name:
         return content
     if model_source != "API" and 'R1' not in MODEL_PATHS[selected_model][1]:
         return content
 
+    # 处理完整的think标签对
     if '<think>' in content and '</think>' in content:
-        content = re.sub(r'(<think>)(.*?)(</think>)',
-                         r'<details style="font-style: italic; background: rgba(222, 222, 222, 0.5); padding: 10px; border-radius: 10px;"><summary style="font-weight:bold;">推理内容（展开）</summary>\2</details>',
-                         content,
-                         flags=re.DOTALL)
+        content = re.sub(
+            r'(<think>)(.*?)(</think>)',
+            r'<details style="font-style: italic; background: rgba(222, 222, 222, 0.5); padding: 10px; border-radius: 10px;"><summary style="font-weight:bold;">推理内容（展开）</summary>\2</details>',
+            content,
+            flags=re.DOTALL
+        )
 
+    # 处理只有开始标签的情况
     if '<think>' in content and '</think>' not in content:
-        content = re.sub(r'<think>(.*?)$',
-                         r'<details open style="font-style: italic; background: rgba(222, 222, 222, 0.5); padding: 10px; border-radius: 10px;"><summary style="font-weight:bold;">推理中...</summary>\1</details>',
-                         content,
-                         flags=re.DOTALL)
+        content = re.sub(
+            r'<think>(.*?)$',
+            r'<details open style="font-style: italic; background: rgba(222, 222, 222, 0.5); padding: 10px; border-radius: 10px;"><summary style="font-weight:bold;">推理中...</summary>\1</details>',
+            content,
+            flags=re.DOTALL
+        )
 
+    # 处理只有结束标签的情况
     if '<think>' not in content and '</think>' in content:
-        content = re.sub(r'(.*?)</think>',
-                         r'<details style="font-style: italic; background: rgba(222, 222, 222, 0.5); padding: 10px; border-radius: 10px;"><summary style="font-weight:bold;">推理内容（展开）</summary>\1</details>',
-                         content,
-                         flags=re.DOTALL)
+        content = re.sub(
+            r'(.*?)</think>',
+            r'<details style="font-style: italic; background: rgba(222, 222, 222, 0.5); padding: 10px; border-radius: 10px;"><summary style="font-weight:bold;">推理内容（展开）</summary>\1</details>',
+            content,
+            flags=re.DOTALL
+        )
 
     return content
 
 
-@st.cache_resource
+@st.cache_resource  # Streamlit缓存装饰器，避免重复加载模型
 def load_model_tokenizer(model_path):
+    """加载模型和tokenizer
+
+    Args:
+        model_path: 模型路径
+
+    Returns:
+        model: 加载的模型
+        tokenizer: 加载的tokenizer
+
+    注意:
+        1. 使用缓存避免重复加载
+        2. 模型自动移动到指定设备
+    """
     model = AutoModelForCausalLM.from_pretrained(
         model_path,
-        trust_remote_code=True
+        trust_remote_code=True  # 信任远程代码
     )
     tokenizer = AutoTokenizer.from_pretrained(
         model_path,
-        trust_remote_code=True
+        trust_remote_code=True  # 信任远程代码
     )
-    model = model.eval().to(device)
+    model = model.eval().to(device)  # 设置为评估模式并移动到设备
     return model, tokenizer
 
 
 def clear_chat_messages():
+    """清空聊天消息"""
     del st.session_state.messages
     del st.session_state.chat_messages
 
 
 def init_chat_messages():
+    """初始化聊天消息
+
+    Returns:
+        当前的消息列表
+
+    功能:
+        1. 显示历史消息
+        2. 为每条消息添加删除按钮
+        3. 初始化空消息列表(如果不存在)
+    """
     if "messages" in st.session_state:
+        # 显示历史消息
         for i, message in enumerate(st.session_state.messages):
             if message["role"] == "assistant":
+                # 显示助手消息
                 with st.chat_message("assistant", avatar=image_url):
                     st.markdown(process_assistant_content(message["content"]), unsafe_allow_html=True)
+                    # 添加删除按钮
                     if st.button("🗑", key=f"delete_{i}"):
+                        # 删除当前消息和对应的用户消息
                         st.session_state.messages.pop(i)
                         st.session_state.messages.pop(i - 1)
                         st.session_state.chat_messages.pop(i)
                         st.session_state.chat_messages.pop(i - 1)
-                        st.rerun()
+                        st.rerun()  # 重新运行以更新界面
             else:
+                # 显示用户消息(右对齐)
                 st.markdown(
                     f'<div style="display: flex; justify-content: flex-end;"><div style="display: inline-block; margin: 10px 0; padding: 8px 12px 8px 12px;  background-color: #ddd; border-radius: 10px; color: black;">{message["content"]}</div></div>',
                     unsafe_allow_html=True)
-
     else:
+        # 初始化空消息列表
         st.session_state.messages = []
         st.session_state.chat_messages = []
 
@@ -294,22 +353,22 @@ def main():
 
                 streamer = TextIteratorStreamer(tokenizer, skip_prompt=True, skip_special_tokens=True)
                 generation_kwargs = {
-                    "input_ids": inputs.input_ids,
-                    "max_length": inputs.input_ids.shape[1] + st.session_state.max_new_tokens,
+                    "input_ids": inputs.input_ids,  # 提供编码后的历史对话
+                    "max_length": inputs.input_ids.shape[1] + st.session_state.max_new_tokens,  # 限制总输出长度
                     "num_return_sequences": 1,
-                    "do_sample": True,
+                    "do_sample": True,  # 启用采样生成
                     "attention_mask": inputs.attention_mask,
                     "pad_token_id": tokenizer.pad_token_id,
                     "eos_token_id": tokenizer.eos_token_id,
-                    "temperature": st.session_state.temperature,
-                    "top_p": 0.85,
-                    "streamer": streamer,
+                    "temperature": st.session_state.temperature,  # 温度控制随机性
+                    "top_p": 0.85,  # 核采样阈值
+                    "streamer": streamer,  # 将增量输出写入Streamlit
                 }
 
-                Thread(target=model.generate, kwargs=generation_kwargs).start()
+                Thread(target=model.generate, kwargs=generation_kwargs).start()  # 另启线程避免阻塞UI
 
                 answer = ""
-                for new_text in streamer:
+                for new_text in streamer:  # 持续读取增量token并刷新界面
                     answer += new_text
                     placeholder.markdown(process_assistant_content(answer), unsafe_allow_html=True)
 
